@@ -243,6 +243,19 @@ app.get("/api/owner/newsletters", requireAuth, requireOwner, (req, res) => {
 // =================================================================
 app.get("/healthz", (req, res) => res.json({ ok: true, db: db.prepare("SELECT 1 AS x").get().x === 1, email: canSendEmail() }));
 
+// boot-time owner seed (env-gated; runs once per deploy if owner absent)
+if (process.env.OWNER_EMAIL && process.env.OWNER_PASSWORD) {
+  const existing = db.prepare("SELECT id, role FROM users WHERE email = ?").get(process.env.OWNER_EMAIL.toLowerCase());
+  if (!existing) {
+    db.prepare("INSERT INTO users (email, name, business, password_hash, role, plan) VALUES (?, ?, ?, ?, 'owner', 'pilot')")
+      .run(process.env.OWNER_EMAIL.toLowerCase(), "Owner", "SentinelID", hashPassword(process.env.OWNER_PASSWORD));
+    console.log(`[seed] created owner ${process.env.OWNER_EMAIL}`);
+  } else if (existing.role !== "owner") {
+    db.prepare("UPDATE users SET role = 'owner' WHERE id = ?").run(existing.id);
+    console.log(`[seed] promoted ${process.env.OWNER_EMAIL} to owner`);
+  }
+}
+
 // =================================================================
 // HTML pages (plain, no build step)
 // =================================================================
