@@ -108,6 +108,18 @@ app.put("/api/me", requireAuth, (req, res) => {
   res.json({ ok: true, user: u });
 });
 
+app.post("/api/me/password", requireAuth, (req, res) => {
+  const { current, next } = req.body || {};
+  if (!current || !next) return res.status(400).json({ error: "current and next passwords are required" });
+  if (next.length < 8) return res.status(400).json({ error: "New password must be at least 8 characters" });
+  if (!verifyPassword(current, req.user.password_hash)) return res.status(401).json({ error: "Current password is incorrect" });
+  db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hashPassword(next), req.user.id);
+  // invalidate every other session for this account
+  const sid = (req.cookies || {}).sid;
+  db.prepare("DELETE FROM sessions WHERE user_id = ? AND token != ?").run(req.user.id, sid);
+  res.json({ ok: true });
+});
+
 // =================================================================
 // OWNER CRM (owner-only)
 // =================================================================
@@ -325,8 +337,18 @@ app.get("/portal", (req, res) => {
       </form>
       <p class="muted" style="margin-top:8px">${esc(u.email)}</p>
     </div>
+    <div class="card">
+      <h2>Change password</h2>
+      <form id="pw">
+        <input name="current" type="password" placeholder="Current password" required>
+        <input name="next" type="password" placeholder="New password (min 8 chars)" minlength="8" required>
+        <button class="btn btn-primary">Change password</button>
+      </form>
+      <div id="pwmsg"></div>
+    </div>
     <a class="btn btn-ghost" href="/api/auth/logout">Sign out</a>
-  `, { loggedIn: true, script: `document.getElementById('pf').onsubmit=async e=>{e.preventDefault();const d=new FormData(e.target);await fetch('/api/me',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:d.get('name'),business:d.get('business')})});location.reload();};` }));
+  `, { loggedIn: true, script: `document.getElementById('pf').onsubmit=async e=>{e.preventDefault();const d=new FormData(e.target);await fetch('/api/me',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:d.get('name'),business:d.get('business')})});location.reload();};
+document.getElementById('pw').onsubmit=async e=>{e.preventDefault();const d=new FormData(e.target);const r=await fetch('/api/me/password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({current:d.get('current'),next:d.get('next')})});const j=await r.json();document.getElementById('pwmsg').innerHTML='<div class="alert '+(j.ok?'alert-ok':'alert-err')+'">'+(j.ok?'Password changed.':'Error: '+j.error)+'</div>';if(j.ok)e.target.reset();};` }));
 });
 
 app.get("/admin", (req, res) => {
@@ -370,10 +392,20 @@ app.get("/admin", (req, res) => {
       </form>
       <div id="nlmsg"></div>
     </div>
+    <div class="card">
+      <h2>Change your password</h2>
+      <form id="pw">
+        <input name="current" type="password" placeholder="Current password" required>
+        <input name="next" type="password" placeholder="New password (min 8 chars)" minlength="8" required>
+        <button class="btn btn-primary">Change password</button>
+      </form>
+      <div id="pwmsg"></div>
+    </div>
     <a class="btn btn-ghost" href="/api/auth/logout">Sign out</a>
   `, { topRight: `<a class="btn btn-ghost" href="/api/auth/logout">Sign out (${esc(u.email)})</a>`, script: `
 document.getElementById('up').onsubmit=async e=>{e.preventDefault();const d=new FormData(e.target);const f=d.get('file');const b64=await new Promise(r=>{const rd=new FileReader();rd.onload=()=>r(rd.result.split(',')[1]);rd.readAsDataURL(f)});const r=await fetch('/api/owner/customers/'+d.get('custId')+'/reports',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:d.get('title'),filename:f.name,dataBase64:b64})});const j=await r.json();document.getElementById('upmsg').innerHTML='<div class="alert '+(j.ok?'alert-ok':'alert-err')+'">'+(j.ok?'Uploaded.':'Error: '+j.error)+'</div>';if(j.ok)setTimeout(()=>location.reload(),800);};
 document.getElementById('nl').onsubmit=async e=>{e.preventDefault();const d=new FormData(e.target);const r=await fetch('/api/owner/newsletter',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({subject:d.get('subject'),bodyHtml:d.get('body')})});const j=await r.json();document.getElementById('nlmsg').innerHTML='<div class="alert '+(j.ok?'alert-ok':'alert-err')+'">'+(j.ok?'Sent to '+j.sent+' subscriber(s)'+(j.failed?', '+j.failed+' failed':'')+'.':'Error: '+j.error)+'</div>';};
+document.getElementById('pw').onsubmit=async e=>{e.preventDefault();const d=new FormData(e.target);const r=await fetch('/api/me/password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({current:d.get('current'),next:d.get('next')})});const j=await r.json();document.getElementById('pwmsg').innerHTML='<div class="alert '+(j.ok?'alert-ok':'alert-err')+'">'+(j.ok?'Password changed.':'Error: '+j.error)+'</div>';if(j.ok)e.target.reset();};
 ` }));
 });
 
