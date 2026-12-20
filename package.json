@@ -1,0 +1,22 @@
+{
+  "name": "sentinelid-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SentinelID customer portal, owner CRM and newsletter",
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "cookie-parser": "^1.4.6",
+    "express": "^4.19.2",
+    "express-rate-limit": "^7.4.0",
+    "jsonwebtoken": "^9.0.2",
+    "resend": "^4.0.0"
+  }
+}

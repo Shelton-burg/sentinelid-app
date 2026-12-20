@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: sentinelid-app
+    runtime: node
+    plan: starter
+    region: singapore
+    branch: main
+    buildCommand: pnpm install --frozen-lockfile --prod=false
+    startCommand: node server/index.js
+    envVars:
+      - key: NODE_VERSION
+        value: 24.22.1
+      - key: BASE_URL
+        value: https://sentinelid-app.onrender.com
+      - key: DATA_DIR
+        value: /var/data
+      - key: REPORTS_DIR
+        value: /var/data/reports
+      - key: JWT_SECRET
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+    disk:
+      name: sentinelid-data
+      mountPath: /var/data
+      sizeGB: 1
