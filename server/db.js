@@ -57,6 +57,21 @@ CREATE TABLE IF NOT EXISTS newsletters (
   sent_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS scans (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  target TEXT NOT NULL,
+  consent_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  score INTEGER,
+  band TEXT,
+  report_path TEXT,
+  error TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  started_at TEXT,
+  finished_at TEXT
+);
 `);
 
 export default db;

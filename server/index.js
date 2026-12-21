@@ -22,6 +22,36 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 4000;
 const BASE_URL = process.env.BASE_URL || `http://localhost:${PORT}`;
 
+// shared client-side JS for the portal's "your scans" + "new scan" UI
+const scanScript = `
+function statusBadge(s){
+  if(s==='done') return '<span class="badge badge-active">done</span>';
+  if(s==='running') return '<span class="badge badge-pilot">running</span>';
+  if(s==='failed') return '<span class="badge badge-suspended">failed</span>';
+  return '<span class="badge badge-pilot">pending</span>';
+}
+async function loadScans(){
+  const r = await fetch('/api/scans'); const j = await r.json();
+  const rows = (j.scans||[]).map(s => {
+    const score = s.status==='done' && s.score!=null ? (s.score + ' / ' + (s.band||'')) : (s.error ? '—' : '—');
+    const link = s.status==='done' ? '<a class="btn btn-ghost" href="/api/scans/'+s.id+'/report">Report</a>' : '';
+    return '<tr><td>'+s.target+'</td><td>'+statusBadge(s.status)+'</td><td>'+score+'</td><td class="small">'+(s.created_at||'').slice(0,10)+'</td><td>'+link+'</td></tr>';
+  }).join('') || '<tr><td colspan="5" class="muted">No scans yet.</td></tr>';
+  document.getElementById('scanRows').innerHTML = rows;
+}
+document.getElementById('ns').onsubmit = async e=>{
+  e.preventDefault();
+  const d = new FormData(e.target);
+  const r = await fetch('/api/scans',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target:d.get('target'),ownerConfirm:d.get('ownerConfirm')?true:false})});
+  const j = await r.json();
+  const el = document.getElementById('nsmsg');
+  if(j.ok){ el.innerHTML='<div class="alert alert-ok">Scan queued for '+j.target+'. It will appear here when done.</div>'; e.target.reset(); loadScans(); }
+  else el.innerHTML='<div class="alert alert-err">'+j.error+'</div>';
+};
+loadScans();
+setInterval(loadScans, 8000);
+`;
+
 const app = express();
 app.use(express.json({ limit: "1mb" }));
 app.use(cookieParser());
@@ -118,6 +148,146 @@ app.post("/api/me/password", requireAuth, (req, res) => {
   const sid = (req.cookies || {}).sid;
   db.prepare("DELETE FROM sessions WHERE user_id = ? AND token != ?").run(req.user.id, sid);
   res.json({ ok: true });
+});
+
+// =================================================================
+// SCANS (self-serve external assessment)
+// =================================================================
+
+// validate a target into a bare hostname (no scheme, path, userinfo, port)
+function normalizeTarget(input) {
+  let s = String(input || "").trim().toLowerCase();
+  if (!s) return null;
+  s = s.replace(/^https?:\/\//i, "");
+  s = s.split(/[/?#]/)[0];              // strip path/query/fragment
+  s = s.replace(/@.*$/, "");            // reject userinfo (user:pass@host)
+  s = s.replace(/:\d+$/, "");           // strip a trailing port
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i.test(s)) return null;
+  if (s === "localhost" || s.endsWith(".local")) return null;
+  if (!s.includes(".")) return null;    // must be a domain, not a bare label
+  return s;
+}
+
+const scanLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 3,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "You've requested too many scans recently. Try again in an hour." },
+});
+
+// customer requests a scan of a domain they own (authorization-only)
+app.post("/api/scans", requireAuth, scanLimiter, (req, res) => {
+  const { target, ownerConfirm } = req.body || {};
+  const host = normalizeTarget(target);
+  if (!host) return res.status(400).json({ error: "Enter a valid domain or website (e.g. example.com.au)." });
+  if (!ownerConfirm) return res.status(400).json({ error: "You must confirm you own or are authorised to test this domain." });
+
+  // one active (pending/running) scan per user at a time
+  const active = db.prepare("SELECT id FROM scans WHERE user_id = ? AND status IN ('pending','running')").get(req.user.id);
+  if (active) return res.status(409).json({ error: "You already have a scan in progress. Check your scans list." });
+
+  const consent = {
+    client_name: req.user.business || req.user.name,
+    scope: [host],
+    authorization: `Customer self-attested ownership on ${new Date().toISOString().slice(0, 10)} ` +
+      `(user id ${req.user.id}, email ${req.user.email}). Non-destructive, outside-in, authorization-only assessment.`,
+    include_subdomains: false,
+    notes: "Self-serve scan via SentinelID portal.",
+  };
+
+  const info = db.prepare("INSERT INTO scans (user_id, target, consent_json, status) VALUES (?, ?, ?, 'pending')")
+    .run(req.user.id, host, JSON.stringify(consent));
+  res.status(201).json({ ok: true, id: info.lastInsertRowid, target: host, status: "pending" });
+});
+
+// customer's own scan history
+app.get("/api/scans", requireAuth, (req, res) => {
+  const rows = db.prepare("SELECT id, target, status, score, band, created_at, finished_at, error FROM scans WHERE user_id = ? ORDER BY id DESC").all(req.user.id);
+  res.json({ scans: rows });
+});
+
+app.get("/api/scans/:id", requireAuth, (req, res) => {
+  const s = db.prepare("SELECT * FROM scans WHERE id = ? AND user_id = ?").get(Number(req.params.id), req.user.id);
+  if (!s) return res.status(404).json({ error: "Scan not found" });
+  res.json({ scan: { id: s.id, target: s.target, status: s.status, score: s.score, band: s.band, created_at: s.created_at, finished_at: s.finished_at, error: s.error } });
+});
+
+// customer downloads the report for a completed scan
+app.get("/api/scans/:id/report", requireAuth, (req, res) => {
+  const s = db.prepare("SELECT * FROM scans WHERE id = ? AND user_id = ?").get(Number(req.params.id), req.user.id);
+  if (!s) return res.status(404).json({ error: "Scan not found" });
+  if (s.status !== "done" || !s.report_path || !fs.existsSync(s.report_path)) return res.status(404).json({ error: "Report not ready" });
+  res.download(s.report_path, `sentinelid-${s.target}-report.html`);
+});
+
+// owner: full scan queue
+app.get("/api/owner/scans", requireAuth, requireOwner, (req, res) => {
+  const rows = db.prepare(`
+    SELECT s.id, s.target, s.status, s.score, s.band, s.error, s.created_at, s.finished_at,
+           u.email, u.name, u.business
+    FROM scans s JOIN users u ON u.id = s.user_id
+    ORDER BY s.id DESC
+  `).all();
+  res.json({ scans: rows });
+});
+
+app.post("/api/owner/scans/:id/retry", requireAuth, requireOwner, (req, res) => {
+  const s = db.prepare("SELECT id FROM scans WHERE id = ?").get(Number(req.params.id));
+  if (!s) return res.status(404).json({ error: "Scan not found" });
+  db.prepare("UPDATE scans SET status = 'pending', error = NULL, score = NULL, band = NULL, report_path = NULL, started_at = NULL, finished_at = NULL WHERE id = ?").run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+// =================================================================
+// INTERNAL WORKER API (token-guarded; the Python scanner service polls these)
+// =================================================================
+
+const WORKER_TOKEN = process.env.WORKER_TOKEN || "";
+function requireWorker(req, res, next) {
+  const tok = req.header("x-worker-token") || (req.query.t && "");
+  if (!WORKER_TOKEN || tok !== WORKER_TOKEN) return res.status(401).json({ error: "worker token required" });
+  next();
+}
+
+// worker pulls the next pending scan and marks it running
+app.post("/api/internal/next-scan", requireWorker, (req, res) => {
+  const s = db.prepare("SELECT * FROM scans WHERE status = 'pending' ORDER BY id ASC LIMIT 1").get();
+  if (!s) return res.json({ scan: null });
+  db.prepare("UPDATE scans SET status = 'running', started_at = datetime('now') WHERE id = ?").run(s.id);
+  res.json({
+    scan: {
+      id: s.id,
+      user_id: s.user_id,
+      target: s.target,
+      consent: JSON.parse(s.consent_json),
+    },
+  });
+});
+
+// worker posts the result of a completed (or failed) scan
+app.post("/api/internal/scan-result", requireWorker, express.json({ limit: "25mb" }), (req, res) => {
+  const { id, status, score, band, reportHtml, error } = req.body || {};
+  const s = db.prepare("SELECT * FROM scans WHERE id = ?").get(Number(id));
+  if (!s) return res.status(404).json({ error: "Scan not found" });
+
+  if (status === "done") {
+    if (!reportHtml) return res.status(400).json({ error: "reportHtml is required for done" });
+    const safe = path.basename(`${s.target.replace(/[^a-z0-9.-]/gi, "_")}-${s.id}.html`);
+    const storedPath = path.join(reportsDir, safe);
+    fs.writeFileSync(storedPath, reportHtml, "utf-8");
+    const row = db.prepare("INSERT INTO reports (user_id, title, filename, stored_path) VALUES (?, ?, ?, ?)")
+      .run(s.user_id, `Security assessment — ${s.target}`, safe, storedPath);
+    db.prepare("UPDATE scans SET status = 'done', score = ?, band = ?, report_path = ?, finished_at = datetime('now'), error = NULL WHERE id = ?")
+      .run(score ?? null, band ?? null, storedPath, s.id);
+    res.json({ ok: true, reportId: row.lastInsertRowid });
+  } else if (status === "failed") {
+    db.prepare("UPDATE scans SET status = 'failed', error = ?, finished_at = datetime('now') WHERE id = ?")
+      .run(String(error || "scan failed").slice(0, 500), s.id);
+    res.json({ ok: true });
+  } else {
+    res.status(400).json({ error: "status must be 'done' or 'failed'" });
+  }
 });
 
 // =================================================================
@@ -325,6 +495,25 @@ app.get("/portal", (req, res) => {
     <h1>Welcome, ${esc(u.name)}</h1>
     <p class="muted" style="margin-bottom:22px">${esc(u.business || "Your business")} · Plan: <span class="badge badge-pilot">${esc(u.plan)}</span></p>
     <div class="card">
+      <h2>New scan</h2>
+      <p class="muted" style="margin-bottom:10px">Request a non-destructive external security assessment of a website you own. Scans are outside-in — no logins, no credentials.</p>
+      <form id="ns">
+        <div class="row">
+          <input name="target" placeholder="Domain (e.g. example.com.au)" class="grow" required>
+          <button class="btn btn-primary">Start scan</button>
+        </div>
+        <label class="muted" style="display:block;margin-top:10px;font-size:13px">
+          <input type="checkbox" name="ownerConfirm" value="1" required style="width:auto">
+          I confirm I own, control, or hold written authority for this domain.
+        </label>
+      </form>
+      <div id="nsmsg"></div>
+    </div>
+    <div class="card">
+      <h2>Your scans</h2>
+      <table><thead><tr><th>Target</th><th>Status</th><th>Score</th><th>Date</th><th></th></tr></thead><tbody id="scanRows"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody></table>
+    </div>
+    <div class="card">
       <h2>Your reports</h2>
       <table><thead><tr><th>Title</th><th>Date</th><th></th></tr></thead><tbody>${reportRows}</tbody></table>
     </div>
@@ -347,7 +536,7 @@ app.get("/portal", (req, res) => {
       <div id="pwmsg"></div>
     </div>
     <a class="btn btn-ghost" href="/api/auth/logout">Sign out</a>
-  `, { loggedIn: true, script: `document.getElementById('pf').onsubmit=async e=>{e.preventDefault();const d=new FormData(e.target);await fetch('/api/me',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:d.get('name'),business:d.get('business')})});location.reload();};
+  `, { loggedIn: true, script: scanScript + `document.getElementById('pf').onsubmit=async e=>{e.preventDefault();const d=new FormData(e.target);await fetch('/api/me',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:d.get('name'),business:d.get('business')})});location.reload();};
 document.getElementById('pw').onsubmit=async e=>{e.preventDefault();const d=new FormData(e.target);const r=await fetch('/api/me/password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({current:d.get('current'),next:d.get('next')})});const j=await r.json();document.getElementById('pwmsg').innerHTML='<div class="alert '+(j.ok?'alert-ok':'alert-err')+'">'+(j.ok?'Password changed.':'Error: '+j.error)+'</div>';if(j.ok)e.target.reset();};` }));
 });
 
@@ -365,11 +554,26 @@ app.get("/admin", (req, res) => {
     <td class="small">${esc((c.created_at||"").slice(0,10))}</td>
     <td>${c.report_count}</td>
   </tr>`).join("") || `<tr><td colspan="6" class="muted">No customers yet.</td></tr>`;
+  const scanRows = db.prepare(`SELECT s.id, s.target, s.status, s.score, s.band, s.error, s.created_at, u.email FROM scans s JOIN users u ON u.id = s.user_id ORDER BY s.id DESC LIMIT 40`).all();
+  const scanQueueRows = scanRows.map(s => {
+    const badge = s.status === "done" ? "active" : s.status === "running" ? "pilot" : s.status === "failed" ? "suspended" : "pilot";
+    const score = s.status === "done" && s.score != null ? `${s.score} / ${s.band}` : (s.error ? `<div class="small muted">${esc(s.error)}</div>` : "—");
+    return `<tr>
+      <td>${esc(s.target)}<div class="small muted">${esc(s.email)}</div></td>
+      <td><span class="badge badge-${badge}">${esc(s.status)}</span></td>
+      <td>${score}</td>
+      <td class="small">${esc((s.created_at||"").slice(0,10))}</td>
+    </tr>`;
+  }).join("") || `<tr><td colspan="4" class="muted">No scans yet.</td></tr>`;
   res.send(PAGE("Admin — customers", `
     <h1>Customers</h1>
     <p class="muted" style="margin-bottom:22px">${customers.length} customer(s) · ${subs.c || 0} subscriber(s) (${subs.cf || 0} confirmed)</p>
     <div class="card">
       <table><thead><tr><th>Name</th><th>Email</th><th>Plan</th><th>Status</th><th>Joined</th><th>Reports</th></tr></thead><tbody>${custRows}</tbody></table>
+    </div>
+    <div class="card">
+      <h2>Scans queue</h2>
+      <table><thead><tr><th>Target</th><th>Status</th><th>Score</th><th>Requested</th></tr></thead><tbody>${scanQueueRows}</tbody></table>
     </div>
     <div class="card">
       <h2>Upload a report</h2>

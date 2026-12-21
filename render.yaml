@@ -20,6 +20,8 @@ services:
         sync: false
       - key: RESEND_API_KEY
         sync: false
+      - key: WORKER_TOKEN
+        sync: false
     disk:
       name: sentinelid-data
       mountPath: /var/data

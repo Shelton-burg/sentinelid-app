@@ -46,5 +46,22 @@ ok("newsletter subscribe ok", d.ok === true && d.pending === true);
 r = await fetch(`${BASE}/api/owner/customers`, { headers: { cookie } });
 ok("customer blocked from admin API (403)", r.status === 403);
 
+// 9. request a scan with ownership attestation
+r = await fetch(`${BASE}/api/scans`, { method: "POST", headers: { "Content-Type": "application/json", cookie }, body: JSON.stringify({ target: "example.org", ownerConfirm: true }) });
+d = await j(r);
+ok("scan request ok", d.ok === true && d.status === "pending", JSON.stringify(d));
+
+// 10. scan without ownership attestation rejected (400, or 429 if rate-limited)
+r = await fetch(`${BASE}/api/scans`, { method: "POST", headers: { "Content-Type": "application/json", cookie }, body: JSON.stringify({ target: "example.org" }) });
+ok("scan without ownerConfirm rejected", [400, 429].includes(r.status), `status ${r.status}`);
+
+// 11. invalid target rejected (400, or 429 if rate-limited)
+r = await fetch(`${BASE}/api/scans`, { method: "POST", headers: { "Content-Type": "application/json", cookie }, body: JSON.stringify({ target: "not a valid domain !!!", ownerConfirm: true }) });
+ok("invalid target rejected", [400, 429].includes(r.status), `status ${r.status}`);
+
+// 12. internal worker API requires token
+r = await fetch(`${BASE}/api/internal/next-scan`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
+ok("worker API rejected without token (401)", r.status === 401);
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
