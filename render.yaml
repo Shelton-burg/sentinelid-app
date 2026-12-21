@@ -22,6 +22,8 @@ services:
         sync: false
       - key: WORKER_TOKEN
         sync: false
+      - key: TEASER_ORIGIN
+        value: https://shelton-burg.github.io
     disk:
       name: sentinelid-data
       mountPath: /var/data

@@ -17,6 +17,7 @@ import {
 } from "./auth.js";
 import { sendEmail, canSendEmail } from "./email.js";
 import { PAGE } from "./ui.js";
+import { runTeaser } from "./teaser.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 4000;
@@ -237,6 +238,44 @@ app.post("/api/owner/scans/:id/retry", requireAuth, requireOwner, (req, res) => 
   if (!s) return res.status(404).json({ error: "Scan not found" });
   db.prepare("UPDATE scans SET status = 'pending', error = NULL, score = NULL, band = NULL, report_path = NULL, started_at = NULL, finished_at = NULL WHERE id = ?").run(Number(req.params.id));
   res.json({ ok: true });
+});
+
+// =================================================================
+// PUBLIC TEASER API (lead-gen "test your score" — no login, ownership tick on the page)
+// =================================================================
+
+// CORS for the static marketing site (GitHub Pages origin) + a local fallback
+const TEASER_ORIGIN = process.env.TEASER_ORIGIN || "https://shelton-burg.github.io";
+app.use("/api/teaser", (req, res, next) => {
+  res.setHeader("Access-Control-Allow-Origin", TEASER_ORIGIN);
+  res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Vary", "Origin");
+  if (req.method === "OPTIONS") return res.sendStatus(204);
+  next();
+});
+
+const teaserLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many requests. Try again in a little while." },
+});
+
+app.get("/api/teaser", teaserLimiter, async (req, res) => {
+  const host = normalizeTarget(req.query.domain);
+  if (!host) return res.status(400).json({ error: "Enter a valid domain (e.g. example.com.au)." });
+  const confirmed = String(req.query.confirmed || "").toLowerCase();
+  if (confirmed !== "true" && confirmed !== "1") {
+    return res.status(400).json({ error: "Confirmation of ownership is required (add confirmed=true after the visitor ticks the box)." });
+  }
+  try {
+    const result = await runTeaser(host);
+    res.json(result);
+  } catch (e) {
+    res.status(500).json({ error: "Teaser check failed. Please try again." });
+  }
 });
 
 // =================================================================
