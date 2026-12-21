@@ -244,11 +244,12 @@ app.post("/api/owner/scans/:id/retry", requireAuth, requireOwner, (req, res) => 
 // PUBLIC TEASER API (lead-gen "test your score" — no login, ownership tick on the page)
 // =================================================================
 
-// CORS for the static marketing site (GitHub Pages origin) + a local fallback
+// CORS for the static marketing site (GitHub Pages origin) + a local fallback.
+// Applies to both the teaser and the lead-capture endpoints.
 const TEASER_ORIGIN = process.env.TEASER_ORIGIN || "https://shelton-burg.github.io";
-app.use("/api/teaser", (req, res, next) => {
+app.use(["/api/teaser", "/api/leads"], (req, res, next) => {
   res.setHeader("Access-Control-Allow-Origin", TEASER_ORIGIN);
-  res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
   res.setHeader("Vary", "Origin");
   if (req.method === "OPTIONS") return res.sendStatus(204);
@@ -276,6 +277,48 @@ app.get("/api/teaser", teaserLimiter, async (req, res) => {
   } catch (e) {
     res.status(500).json({ error: "Teaser check failed. Please try again." });
   }
+});
+
+// =================================================================
+// LEAD CAPTURE (score.html posts here; owner is notified by email)
+// =================================================================
+
+const leadLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many requests. Try again in a little while." },
+});
+
+app.post("/api/leads", leadLimiter, express.json(), async (req, res) => {
+  const { name, email, domain, teaserScore, teaserBand } = req.body || {};
+  const host = normalizeTarget(domain);
+  if (!host) return res.status(400).json({ error: "A valid domain is required." });
+  const emailClean = typeof email === "string" && email.includes("@") ? email.trim().toLowerCase().slice(0, 200) : null;
+  const nameClean = typeof name === "string" ? name.trim().slice(0, 120) : null;
+  const score = Number.isFinite(teaserScore) ? Math.round(teaserScore) : null;
+
+  const info = db.prepare("INSERT INTO leads (name, email, domain, teaser_score, teaser_band, source) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(nameClean || null, emailClean, host, score, typeof teaserBand === "string" ? teaserBand.slice(0, 20) : null, "score-page");
+
+  // notify the owner (best-effort — never fail the lead capture over email)
+  const ownerEmail = process.env.OWNER_EMAIL;
+  if (ownerEmail && canSendEmail()) {
+    const line = (label, val) => (val ? `<strong>${label}:</strong> ${esc(val)}<br>` : "");
+    await sendEmail({
+      to: [ownerEmail],
+      subject: `🔔 New SentinelID lead — ${host}${score != null ? ` (${score}/100)` : ""}`,
+      html: `<p>A new lead ran the free instant check:</p>${line("Name", nameClean)}${line("Email", emailClean)}${line("Domain", host)}${line("Indicative score", score != null ? `${score}/100 ${teaserBand || ""}` : "")}<p>Follow up to convert them to the full $590 assessment.</p>`,
+    }).catch(() => {});
+  }
+
+  res.status(201).json({ ok: true, id: info.lastInsertRowid });
+});
+
+app.get("/api/owner/leads", requireAuth, requireOwner, (req, res) => {
+  const rows = db.prepare("SELECT * FROM leads ORDER BY id DESC LIMIT 200").all();
+  res.json({ leads: rows });
 });
 
 // =================================================================
@@ -604,9 +647,20 @@ app.get("/admin", (req, res) => {
       <td class="small">${esc((s.created_at||"").slice(0,10))}</td>
     </tr>`;
   }).join("") || `<tr><td colspan="4" class="muted">No scans yet.</td></tr>`;
+  const leads = db.prepare("SELECT * FROM leads ORDER BY id DESC LIMIT 100").all();
+  const leadRows = leads.map(l => `<tr>
+      <td>${esc(l.domain)}${l.teaser_score != null ? ` <span class="badge badge-pilot">${l.teaser_score}/100 ${esc(l.teaser_band||"")}</span>` : ""}</td>
+      <td>${esc(l.name || "—")}</td>
+      <td>${l.email ? `<a href="mailto:${esc(l.email)}">${esc(l.email)}</a>` : "—"}</td>
+      <td class="small">${esc((l.created_at||"").slice(0,16))}</td>
+    </tr>`).join("") || `<tr><td colspan="4" class="muted">No leads yet.</td></tr>`;
   res.send(PAGE("Admin — customers", `
     <h1>Customers</h1>
-    <p class="muted" style="margin-bottom:22px">${customers.length} customer(s) · ${subs.c || 0} subscriber(s) (${subs.cf || 0} confirmed)</p>
+    <p class="muted" style="margin-bottom:22px">${customers.length} customer(s) · ${subs.c || 0} subscriber(s) (${subs.cf || 0} confirmed) · ${leads.length} lead(s)</p>
+    <div class="card">
+      <h2>Leads (free instant check)</h2>
+      <table><thead><tr><th>Domain</th><th>Name</th><th>Email</th><th>Captured</th></tr></thead><tbody>${leadRows}</tbody></table>
+    </div>
     <div class="card">
       <table><thead><tr><th>Name</th><th>Email</th><th>Plan</th><th>Status</th><th>Joined</th><th>Reports</th></tr></thead><tbody>${custRows}</tbody></table>
     </div>

@@ -76,5 +76,14 @@ if (r.status === 200) {
   ok("teaser rate-limited (429 tolerated)", r.status === 429, `status ${r.status}`);
 }
 
+// 15. lead capture stores a lead
+r = await fetch(`${BASE}/api/leads`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Smoke Test", email: "smoke@test.dev", domain: "smoketest.example", teaserScore: 50, teaserBand: "At risk" }) });
+d = await j(r);
+ok("lead capture stores a lead", d.ok === true && !!d.id, JSON.stringify(d));
+
+// 16. lead capture rejects a missing/invalid domain
+r = await fetch(`${BASE}/api/leads`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: "x@y.z" }) });
+ok("lead without domain rejected (400)", r.status === 400);
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
