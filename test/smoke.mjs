@@ -63,5 +63,18 @@ ok("invalid target rejected", [400, 429].includes(r.status), `status ${r.status}
 r = await fetch(`${BASE}/api/internal/next-scan`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
 ok("worker API rejected without token (401)", r.status === 401);
 
+// 13. public teaser requires ownership confirmation
+r = await fetch(`${BASE}/api/teaser?domain=example.com`);
+ok("teaser without confirmed rejected (400)", r.status === 400);
+
+// 14. public teaser returns an indicative score (200/429-tolerated: rate-limited per IP)
+r = await fetch(`${BASE}/api/teaser?domain=example.com&confirmed=true`);
+if (r.status === 200) {
+  const td = await j(r);
+  ok("teaser returns indicative score", typeof td.score === "number" && td.indicative === true && Array.isArray(td.findings), JSON.stringify(td).slice(0, 120));
+} else {
+  ok("teaser rate-limited (429 tolerated)", r.status === 429, `status ${r.status}`);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
