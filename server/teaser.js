@@ -110,7 +110,9 @@ export async function runTeaser(host) {
   // a "no TLS" is a hard floor, mirroring the real scanner's honesty cap
   if (findings.some((f) => f.category === "TLS" && /No HTTPS/.test(f.title))) score = Math.min(score, 39);
   const band = score <= 39 ? "Critical" : score <= 69 ? "At risk" : "Hardened";
-  const sev = (t) => (t.includes("No HTTPS") ? "critical" : t.includes("Missing") || t.includes("missing") ? "high" : t.includes("monitoring") || t.includes("No DKIM") ? "low" : "low");
+  // severity by weight — mirrors the real scanner's conventions (HSTS/SPF/DMARC-missing
+  // are genuinely high; header hygiene items are medium/low, never "high")
+  const sevByWeight = (w) => (w >= 20 ? "critical" : w >= 7 ? "high" : w >= 4 ? "medium" : "low");
 
   return {
     host,
@@ -118,7 +120,7 @@ export async function runTeaser(host) {
     band,
     indicative: true,
     note: "This is an indicative teaser, not the full 14-layer assessment.",
-    findings: findings.slice(0, 8).map((f) => ({ severity: sev(f.title), title: f.title, category: f.category, evidence: f.evidence, fix: f.fix })),
+    findings: findings.slice(0, 8).map((f) => ({ severity: sevByWeight(f.weight), title: f.title, category: f.category, evidence: f.evidence, fix: f.fix })),
     checksRun: findings.length,
   };
 }
